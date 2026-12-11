@@ -11,7 +11,8 @@ from datetime import datetime
 import streamlit as st
 
 from procesador import (
-    cargar_equivalencias, cargar_consolidado, validar_estructura, procesar, a_excel, a_excel_hojas,
+    cargar_equivalencias, cargar_parametros, cargar_consolidado, validar_estructura, procesar,
+    a_excel, a_excel_hojas,
 )
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -57,6 +58,21 @@ with st.sidebar:
         st.error(f'No se pudo leer la tabla de equivalencias: {e}')
         st.stop()
 
+    st.markdown('### Tabla de parámetros mensuales')
+    param_file = st.file_uploader('parametrosMensuales (.xlsx)', type=['xlsx'], key='parametros',
+                                  help='Obligatoria. De aquí se toma la cotización de aporteFAPPBAC '
+                                       'para cada mes de proceso.')
+    parametros = None
+    if param_file:
+        try:
+            parametros = cargar_parametros(param_file)
+            meses_fappbac = sorted(parametros.get('aporteFAPPBAC', {}))
+            st.success(f"aporteFAPPBAC con valor en {len(meses_fappbac)} meses")
+            if meses_fappbac:
+                st.caption(f"Desde {meses_fappbac[0]} hasta {meses_fappbac[-1]}")
+        except Exception as e:
+            st.error(f'No se pudo leer la tabla de parámetros: {e}')
+
 # ── Paso 1: archivo ──
 st.markdown('<div class="step">1 · Archivo a procesar (una empresa)</div>', unsafe_allow_html=True)
 archivo = st.file_uploader('Consolidado de la empresa (.xlsx)', type=['xlsx'], key='consolidado')
@@ -77,6 +93,10 @@ if not archivo:
     st.info('Sube el Consolidado de una empresa para comenzar.')
     st.stop()
 
+if parametros is None:
+    st.warning('Sube la tabla de parámetros mensuales (barra lateral) para continuar.')
+    st.stop()
+
 try:
     df = cargar_consolidado(archivo)
 except Exception as e:
@@ -94,7 +114,7 @@ st.markdown('<div class="step">3 · Procesar</div>', unsafe_allow_html=True)
 if st.button('Generar archivo de salida', type='primary'):
     with st.spinner('Procesando…'):
         out, log, cuad, res = procesar(df, equiv, orden, tipos, usa_fase=usa_fase,
-                                       fase=int(fase) if fase else None)
+                                       fase=int(fase) if fase else None, parametros=parametros)
     st.session_state['resultado'] = (out, log, cuad, res, archivo.name)
 
 if 'resultado' in st.session_state and st.session_state['resultado'][4] == archivo.name:

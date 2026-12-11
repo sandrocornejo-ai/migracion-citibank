@@ -43,7 +43,7 @@ COLS_ISAPRE_NORMAL = [
 COL_FONDO_SOLIDARIO = 'Cotización Seguro Cesantia Fondo Solidario FO_6308 Cálculo'
 
 # Afecto
-AFECTO_IMPONIBLE = {'afp', 'isapre', 'aporteAFPemp', 'mutual', 'aporteFAPPCEV', 'sis', 'cajaComp'}
+AFECTO_IMPONIBLE = {'afp', 'isapre', 'aporteAFPemp', 'mutual', 'aporteFAPPCEV', 'aporteFAPPBAC', 'sis', 'cajaComp'}
 AFECTO_CESANTIA = {'cesEmpleado', 'cesAporteCi', 'cesAporteSol'}
 
 # Id de institución
@@ -53,6 +53,11 @@ INST_AFP = {'afp', 'afpAhor', 'cesEmpleado', 'aporteAFPemp', 'cesAporteCi', 'ces
 
 # Cotización de jubilación — valores fijos
 COTIZ_FIJA = {'cesEmpleado': 0.6, 'aporteAFPemp': 0.1, 'aporteFAPPCEV': 0.9}
+
+# Cotización de jubilación tomada de la tabla parametrosMensuales, por mes de proceso
+# {id_concepto: columna en parametrosMensuales}
+COTIZ_PARAMETRO = {'aporteFAPPBAC': 'aporteFAPPBAC'}
+COL_PARAM_MES = 'mes_Proc'
 
 # Columnas de entrada requeridas (sin conceptos)
 COLS_REQUERIDAS = [
@@ -171,6 +176,25 @@ def cargar_equivalencias(archivo):
     return equiv, orden, tipo_concepto
 
 
+def cargar_parametros(archivo):
+    """Lee parametrosMensuales y devuelve {columna: {mes 'AAAA-MM': valor}}
+    para las columnas usadas en COTIZ_PARAMETRO. Meses sin valor quedan fuera."""
+    df = pd.read_excel(archivo, sheet_name=0)
+    df.columns = [limpiar_texto(c) for c in df.columns]
+    faltan = [c for c in [COL_PARAM_MES, *COTIZ_PARAMETRO.values()] if c not in df.columns]
+    if faltan:
+        raise ValueError('Faltan columnas en la tabla de parámetros: ' + ', '.join(faltan))
+    parametros = {}
+    for col in set(COTIZ_PARAMETRO.values()):
+        valores = {}
+        for _, r in df.iterrows():
+            mes = normalizar_mes(r.get(COL_PARAM_MES))
+            if mes and not esta_vacio(r.get(col)):
+                valores[mes] = num(r.get(col))
+        parametros[col] = valores
+    return parametros
+
+
 def cargar_consolidado(archivo):
     """Lee la primera hoja del Consolidado. Descarta columnas sin encabezado."""
     df = pd.read_excel(archivo, sheet_name=0)
@@ -197,8 +221,9 @@ def validar_estructura(df):
     return errores
 
 
-def procesar(df, equiv, orden, tipo_concepto, usa_fase=False, fase=None):
+def procesar(df, equiv, orden, tipo_concepto, usa_fase=False, fase=None, parametros=None):
     """Genera las filas de salida y el log.
+    parametros: resultado de cargar_parametros (cotización de aporteFAPPBAC por mes).
     Retorna (df_salida, df_log, resumen).
     """
     col_salud = next(c for c in COLS_ID_SALUD if c in df.columns)
@@ -238,6 +263,9 @@ def procesar(df, equiv, orden, tipo_concepto, usa_fase=False, fase=None):
     exentos = {c for c, t in tipo_concepto.items() if t in TIPOS_HABER_EXENTO}
     descuentos = {c for c, t in tipo_concepto.items()
                   if t in TIPOS_DESCUENTO and c != 'totalesEmpl'}
+
+    parametros = parametros or {}
+    meses_sin_param = set()
 
     filas = []
     cuadratura = []
@@ -340,7 +368,7 @@ def procesar(df, equiv, orden, tipo_concepto, usa_fase=False, fase=None):
                 inst = 'Impuesto'
             elif idc == 'mutual':
                 inst = limpiar_texto(r.get('MUTUAL'))
-            elif idc == 'aporteFAPPCEV':
+            elif idc in ('aporteFAPPCEV', 'aporteFAPPBAC'):
                 inst = 'seguridadsocial'
             else:
                 inst = ''
@@ -352,6 +380,18 @@ def procesar(df, equiv, orden, tipo_concepto, usa_fase=False, fase=None):
                 cotiz = entero(monto)
             elif idc in COTIZ_FIJA:
                 cotiz = COTIZ_FIJA[idc]
+            elif idc in COTIZ_PARAMETRO:
+                col_param = COTIZ_PARAMETRO[idc]
+                valor = parametros.get(col_param, {}).get(mes)
+                if valor is None:
+                    cotiz = 0
+                    if (idc, mes) not in meses_sin_param:
+                        meses_sin_param.add((idc, mes))
+                        log.append({'Tipo': 'ADVERTENCIA', 'Mes': mes, 'RUT': '',
+                                    'Detalle': f"Sin valor de '{col_param}' en parametrosMensuales "
+                                               f"para {mes}: cotización de {idc} queda en 0"})
+                else:
+                    cotiz = valor
             elif idc == 'mutual':
                 cotiz = num(r.get('%MUTUAL'))
             elif idc == 'cajaComp':
